@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run Coding Standard Baseline
-        uses: mage-os/github-actions/coding-standard-baseline@main
+        uses: DavidLambauer/github-actions/coding-standard-baseline@fix/coding-standard-moved-files
         with:
           head_repo: ${{github.event.pull_request.head.repo.full_name}}
           head_ref: ${{github.event.pull_request.head.ref}}

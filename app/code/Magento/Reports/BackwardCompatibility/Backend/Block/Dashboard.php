@@ -39,4 +39,9 @@ class Dashboard extends Template
         }
         return $this->getUrl('adminhtml/*/*', ['_current' => true, 'period' => null]);
     }
+
+    public function noDocBlock($a)
+    {
+        return md5($a);
+    }
 }
