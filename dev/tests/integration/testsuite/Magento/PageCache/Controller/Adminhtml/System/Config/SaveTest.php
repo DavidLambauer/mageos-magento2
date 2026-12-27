@@ -250,7 +250,7 @@ class SaveTest extends AbstractBackendController
     }
 
     /**
-     * An extension can fail after the model has already saved a covered setting.
+     * An extension can fail after the model has already saved a covered setting. Only the pages are uncertain then.
      */
     #[AppIsolation(true)]
     public function testFailingSaveObserverKeepsThePageWarning(): void
@@ -269,7 +269,7 @@ class SaveTest extends AbstractBackendController
         $this->assertSessionMessages($this->containsEqual('Save observer failed.'), MessageInterface::TYPE_ERROR);
         $config = $this->_objectManager->get(ScopeConfigInterface::class);
         self::assertSame('7450', (string)$config->getValue('admin/security/session_lifetime'));
-        $this->assertInvalidations(true);
+        $this->assertInvalidations(true, false);
     }
 
     /**
@@ -353,12 +353,13 @@ class SaveTest extends AbstractBackendController
     /**
      * The configuration cache also holds data that depends on settings, for example the list of countries.
      *
-     * @param bool $expected
+     * @param bool $page
+     * @param bool|null $config The same as for the page cache by default
      */
-    private function assertInvalidations(bool $expected): void
+    private function assertInvalidations(bool $page, ?bool $config = null): void
     {
         $flags = $this->types->getInvalidated();
-        self::assertSame($expected, isset($flags[Config::TYPE_IDENTIFIER]), 'Configuration');
-        self::assertSame($expected, isset($flags[PageCache::TYPE_IDENTIFIER]), 'Page cache');
+        self::assertSame($config ?? $page, isset($flags[Config::TYPE_IDENTIFIER]), 'Configuration');
+        self::assertSame($page, isset($flags[PageCache::TYPE_IDENTIFIER]), 'Page cache');
     }
 }
