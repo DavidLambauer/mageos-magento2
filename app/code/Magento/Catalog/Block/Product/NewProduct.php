@@ -5,6 +5,9 @@
  */
 namespace Magento\Catalog\Block\Product;
 
+use Magento\Catalog\Model\Category;
+use Magento\Catalog\Model\Product;
+use Magento\Catalog\Model\ResourceModel\Product\Collection;
 use Magento\Customer\Model\Context as CustomerContext;
 
 /**
@@ -24,6 +27,15 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
      * Block cache tag
      */
     public const CACHE_TAG = 'cat_p_new';
+
+    /** Bound additional page tags when a promotion covers a large part of the catalog. */
+    private const MAX_CANDIDATES = 64;
+
+    /** @var Collection|null */
+    private ?Collection $candidates = null;
+
+    /** @var string[]|null */
+    private ?array $productIdentities = null;
 
     /**
      * @var int
@@ -88,6 +100,16 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
     }
 
     /**
+     * Separate tagged entries from plain HTML, including explicit widget keys during rolling upgrades.
+     *
+     * @return string
+     */
+    public function getCacheKey()
+    {
+        return 'NEW_PRODUCTS_V2_' . parent::getCacheKey();
+    }
+
+    /**
      * Get Key pieces for caching block content
      *
      * @return array
@@ -116,11 +138,7 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
 
         /** @var $collection \Magento\Catalog\Model\ResourceModel\Product\Collection */
         $collection = $this->_productCollectionFactory->create();
-        $collection->setVisibility($this->_catalogProductVisibility->getVisibleInCatalogIds());
-
-        $collection = $this->_addProductAttributesAndPrices(
-            $collection
-        )->addStoreFilter()->addAttributeToFilter(
+        $collection->addStoreFilter()->addAttributeToFilter(
             'news_from_date',
             [
                 'or' => [
@@ -143,7 +161,11 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
                 ['attribute' => 'news_from_date', 'is' => new \Zend_Db_Expr('not null')],
                 ['attribute' => 'news_to_date', 'is' => new \Zend_Db_Expr('not null')],
             ]
-        )->addAttributeToSort(
+        );
+
+        $this->candidates = clone $collection;
+        $collection->setVisibility($this->_catalogProductVisibility->getVisibleInCatalogIds());
+        $collection = $this->_addProductAttributesAndPrices($collection)->addAttributeToSort(
             'news_from_date',
             'desc'
         )->setPageSize(
@@ -153,6 +175,34 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
         );
 
         return $collection;
+    }
+
+    /**
+     * Include products that match the dates before price, visibility and stock filters hide them.
+     *
+     * Start with products that have a date row to avoid probing four EAV joins for every product.
+     * Leave the original collection and its store fallback rules intact.
+     *
+     * @return string[]|null
+     */
+    private function getCandidateIds(): ?array
+    {
+        $candidates = $this->candidates;
+        if (!$candidates || $candidates->isEnabledFlat()) {
+            return null;
+        }
+        $entity = $candidates->getEntity();
+        $linkField = $entity->getLinkField();
+        $from = $entity->getAttribute('news_from_date');
+        $to = $entity->getAttribute('news_to_date');
+        $withDates = $candidates->getConnection()->select()
+            ->from($from->getBackendTable(), [$linkField])
+            ->where('attribute_id IN (?)', [$from->getId(), $to->getId()])
+            ->where('store_id IN (?)', [0, $candidates->getStoreId()])
+            ->where('value IS NOT NULL');
+        $candidates->getSelect()->where('e.' . $linkField . ' IN (?)', $withDates);
+        $ids = $candidates->getAllIds(self::MAX_CANDIDATES + 1);
+        return count($ids) > self::MAX_CANDIDATES ? null : $ids;
     }
 
     /**
@@ -198,6 +248,62 @@ class NewProduct extends \Magento\Catalog\Block\Product\AbstractProduct implemen
      */
     public function getIdentities()
     {
-        return [self::CACHE_TAG];
+        if ($this->productIdentities !== null) {
+            return $this->productIdentities;
+        }
+
+        $collection = $this->getProductCollection();
+        if (!$collection) {
+            return [self::CACHE_TAG];
+        }
+
+        $identities = [[self::CACHE_TAG]];
+        $candidateIds = $this->getCandidateIds();
+        if ($candidateIds === null) {
+            // The recently added list and large promotions can admit any product in this store.
+            $rootId = $this->_storeManager->getStore()->getRootCategoryId();
+            // Older indexers still invalidate the category itself on listing changes.
+            $identities[0][] = Category::CACHE_TAG . '_' . $rootId;
+            $identities[0][] = Product::CACHE_PRODUCT_CATEGORY_TAG . '_' . $rootId;
+        } else {
+            foreach ($candidateIds as $id) {
+                $identities[0][] = Product::CACHE_TAG . '_' . $id;
+            }
+        }
+        if ($collection->isLoaded()) {
+            foreach ($collection as $product) {
+                $identities[] = $product->getIdentities();
+            }
+        }
+        $this->productIdentities = array_values(array_unique(array_merge(...$identities)));
+        return $this->productIdentities;
+    }
+
+    /**
+     * Keep tags and HTML in one cache entry so they expire together.
+     *
+     * @param string $data
+     * @return $this|false
+     */
+    protected function _saveCache($data)
+    {
+        return parent::_saveCache("\0" . implode(',', $this->getIdentities()) . "\0" . $data);
+    }
+
+    /**
+     * A block cache hit skips product collection loading, but the page still needs its tags.
+     *
+     * @return string
+     */
+    protected function _loadCache()
+    {
+        $this->productIdentities = null;
+        $this->candidates = null;
+        $data = parent::_loadCache();
+        if (str_starts_with($data, "\0")) {
+            [, $tags, $data] = explode("\0", $data, 3);
+            $this->productIdentities = explode(',', $tags);
+        }
+        return $data;
     }
 }

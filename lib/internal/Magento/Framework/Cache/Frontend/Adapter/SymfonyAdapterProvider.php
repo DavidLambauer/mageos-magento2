@@ -141,13 +141,15 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
 
         // Create adapter based on resolved type with fallback to filesystem
         try {
+            if ($resolvedType === 'twolevel') {
+                return $this->createTwoLevelAdapter($backendOptions, $namespace, $defaultLifetime);
+            }
             $adapter = match ($resolvedType) {
                 'redis' => $this->createRedisAdapter($backendOptions, $namespace, $defaultLifetime),
                 'memcached' => $this->createMemcachedAdapter($backendOptions, $namespace, $defaultLifetime),
                 'filesystem' => $this->createFilesystemAdapter($backendOptions, $namespace, $defaultLifetime),
                 'database' => $this->createDatabaseAdapter($backendOptions, $namespace, $defaultLifetime),
                 'apcu' => $this->createApcuAdapter($namespace, $defaultLifetime),
-                'twolevel' => $this->createTwoLevelAdapter($backendOptions, $namespace, $defaultLifetime),
                 default => $this->createFilesystemAdapter($backendOptions, $namespace, $defaultLifetime),
             };
         } catch (\Exception $e) {
@@ -155,8 +157,8 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
             $adapter = $this->createFilesystemAdapter($backendOptions, $namespace, $defaultLifetime);
         }
 
-        // Skip TagAwareAdapter for Redis/Filesystem (native tag support)
-        if (in_array($resolvedType, ['redis', 'filesystem'], true)) {
+        // The database already indexes tags. A versioning wrapper would read one row per tag on every hit.
+        if ($adapter instanceof MagentoDatabaseAdapter || in_array($resolvedType, ['redis', 'filesystem'], true)) {
             return $adapter;
         }
 
@@ -180,6 +182,10 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
         bool $isPageCache = false,
         array $backendOptions = []
     ): TagAdapterInterface {
+        if ($cachePool instanceof MagentoDatabaseAdapter) {
+            return $cachePool;
+        }
+
         // Resolve backend type
         $backendTypeLower = strtolower($backendType);
         $resolvedType = $this->adapterTypeMap[$backendTypeLower] ?? 'filesystem';
@@ -558,22 +564,9 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
         string $namespace,
         ?int $defaultLifetime
     ): AdapterInterface {
-        // Build server list (optimized)
-        if (isset($options['servers'])) {
-            // Multiple servers - optimize with direct assignment
-            $servers = [];
-            foreach ($options['servers'] as $server) {
-                $servers[] = [$server[0] ?? '127.0.0.1', $server[1] ?? 11211];
-            }
-            // phpcs:ignore Magento2.Security.InsecureFunction,Magento2.Functions.DiscouragedFunction
-            $connectionKey = 'memcached:' . md5(serialize($servers));
-        } else {
-            // Single server - fast path
-            $host = $options['server'] ?? $options['host'] ?? '127.0.0.1';
-            $port = $options['port'] ?? 11211;
-            $servers = [[$host, $port]];
-            $connectionKey = sprintf('memcached:%s:%d', $host, $port);
-        }
+        $servers = $this->getMemcachedServers($options);
+        // phpcs:ignore Magento2.Security.InsecureFunction,Magento2.Functions.DiscouragedFunction
+        $connectionKey = 'memcached:' . md5(serialize($servers));
 
         // Check connection pool
         if (!isset($this->connectionPool[$connectionKey])) {
@@ -585,6 +578,29 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
             $namespace,
             $defaultLifetime ?? 0
         );
+    }
+
+    /**
+     * Servers can be configured as [host, port, weight] or with these names as keys.
+     *
+     * @param array $options
+     * @return array
+     */
+    private function getMemcachedServers(array $options): array
+    {
+        $servers = [];
+        foreach ($options['servers'] ?? [$options] as $server) {
+            $entry = [
+                $server['server'] ?? $server['host'] ?? $server[0] ?? '127.0.0.1',
+                $server['port'] ?? $server[1] ?? 11211
+            ];
+            $weight = $server['weight'] ?? $server[2] ?? null;
+            if ($weight !== null) {
+                $entry[] = $weight;
+            }
+            $servers[] = $entry;
+        }
+        return $servers;
     }
 
     /**
@@ -675,15 +691,13 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
      * @param array $options
      * @param string $namespace
      * @param int|null $defaultLifetime
-     * @return AdapterInterface
+     * @return TagAwareAdapter
      */
     private function createTwoLevelAdapter(
         array $options,
         string $namespace,
         ?int $defaultLifetime
-    ): AdapterInterface {
-        $adapters = [];
-
+    ): TagAwareAdapter {
         // Fast cache (APCu or Filesystem) - cached extension check
         static $apcuAvailable = null;
         if ($apcuAvailable === null) {
@@ -691,22 +705,23 @@ class SymfonyAdapterProvider implements ResetAfterRequestInterface
         }
 
         if ($apcuAvailable) {
-            $adapters[] = $this->createApcuAdapter($namespace . '_fast', $defaultLifetime);
+            $fast = $this->createApcuAdapter($namespace . '_fast', $defaultLifetime);
         } else {
             $fastOptions = $options['fast_backend_options'] ?? [];
-            $adapters[] = $this->createFilesystemAdapter($fastOptions, $namespace . '_fast', $defaultLifetime);
+            $fast = $this->createFilesystemAdapter($fastOptions, $namespace . '_fast', $defaultLifetime);
         }
 
-        // Persistent cache (Redis or Filesystem) - optimized type check
+        // Resolve Redis and Valkey the same way as a standalone frontend.
         $slowOptions = $options['slow_backend_options'] ?? [];
         $slowType = strtolower($options['slow_backend'] ?? 'file');
 
-        if ($slowType === 'redis') {
-            $adapters[] = $this->createRedisAdapter($slowOptions, $namespace . '_slow', $defaultLifetime);
+        if (($this->adapterTypeMap[$slowType] ?? null) === 'redis') {
+            $slow = $this->createRedisAdapter($slowOptions, $namespace . '_slow', $defaultLifetime);
         } else {
-            $adapters[] = $this->createFilesystemAdapter($slowOptions, $namespace . '_slow', $defaultLifetime);
+            $slow = $this->createFilesystemAdapter($slowOptions, $namespace . '_slow', $defaultLifetime);
         }
 
-        return new ChainAdapter($adapters, $defaultLifetime ?? 0);
+        // A purge on another worker cannot evict versions held in this worker's fast cache.
+        return new TagAwareAdapter(new ChainAdapter([$fast, $slow], $defaultLifetime ?? 0), $slow);
     }
 }

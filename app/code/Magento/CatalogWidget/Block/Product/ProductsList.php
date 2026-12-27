@@ -43,6 +43,15 @@ use Magento\Widget\Helper\Conditions;
  */
 class ProductsList extends AbstractProduct implements BlockInterface, IdentityInterface
 {
+    /** Limit the number of additional cache tags for large anchor categories. */
+    private const MAX_CATEGORY_TAGS = 64;
+
+    /** @var int[]|null */
+    private ?array $categoryIds = null;
+
+    /** @var string[]|null */
+    private ?array $cachedIdentities = null;
+
     /**
      * Default value for products count that will be shown
      */
@@ -459,8 +468,41 @@ class ProductsList extends AbstractProduct implements BlockInterface, IdentityIn
             }
         }
 
+        $this->categoryIds = $this->getRequiredCategoryIds($conditions);
         $this->rule->loadPost(['conditions' => $conditions]);
         return $this->rule->getConditions();
+    }
+
+    /**
+     * A positive category condition required by the outer group bounds the entire list.
+     *
+     * The processor has already expanded anchor categories to include their children.
+     *
+     * @param array $conditions
+     * @return int[]
+     */
+    private function getRequiredCategoryIds(array $conditions): array
+    {
+        if (($conditions[1]['type'] ?? null) !== Rule\Condition\Combine::class
+            || ($conditions[1]['aggregator'] ?? null) !== 'all'
+            || empty($conditions[1]['value'])
+        ) {
+            return [];
+        }
+
+        foreach ($conditions as $key => $condition) {
+            if (($condition['type'] ?? null) === Rule\Condition\Product::class
+                && ($condition['attribute'] ?? null) === 'category_ids'
+                && in_array($condition['operator'] ?? null, ['==', '()'], true)
+                && preg_match('/^1--[0-9]+$/', (string)$key)
+                && !empty($condition['value'])
+                && is_array($condition['value'])
+                && count($condition['value']) <= self::MAX_CATEGORY_TAGS
+            ) {
+                return array_map('intval', $condition['value']);
+            }
+        }
+        return [];
     }
 
     /**
@@ -554,6 +596,10 @@ class ProductsList extends AbstractProduct implements BlockInterface, IdentityIn
      */
     public function getIdentities()
     {
+        if ($this->cachedIdentities !== null) {
+            return $this->cachedIdentities;
+        }
+
         $identities = [];
         if ($this->getProductCollection()) {
             foreach ($this->getProductCollection() as $product) {
@@ -562,9 +608,53 @@ class ProductsList extends AbstractProduct implements BlockInterface, IdentityIn
                 }
             }
         }
-        $identities = array_merge([], ...$identities);
+        $identities = array_merge([], ...$identities) ?: [Product::CACHE_TAG];
+        if ($this->categoryIds !== null) {
+            // A product outside the current result can enter the list after an index update.
+            $ids = $this->categoryIds
+                ?: [$this->_storeManager->getStore($this->getData('store_id'))->getRootCategoryId()];
+            foreach ($ids as $id) {
+                $identities[] = Product::CACHE_PRODUCT_CATEGORY_TAG . '_' . $id;
+            }
+        }
+        return array_values(array_unique($identities));
+    }
 
-        return $identities ?: [Product::CACHE_TAG];
+    /**
+     * Isolate the combined entry from workers that still expect plain HTML.
+     *
+     * @return string
+     */
+    public function getCacheKey()
+    {
+        return 'PRODUCTS_LIST_V2_' . parent::getCacheKey();
+    }
+
+    /**
+     * Keep the HTML and identities in one entry so they cannot expire independently.
+     *
+     * @param string $data
+     * @return $this|false
+     */
+    protected function _saveCache($data)
+    {
+        return parent::_saveCache("\0" . $this->json->serialize($this->getIdentities()) . "\0" . $data);
+    }
+
+    /**
+     * On a block cache hit the page needs the original identities without loading the collection.
+     *
+     * @return string
+     */
+    protected function _loadCache()
+    {
+        $this->cachedIdentities = null;
+        $data = parent::_loadCache();
+        if (str_starts_with($data, "\0")) {
+            [, $tags, $data] = explode("\0", $data, 3);
+            $this->cachedIdentities = $this->json->unserialize($tags);
+        }
+        return $data;
     }
 
     /**

@@ -13,6 +13,7 @@ use Magento\Cms\Block\BlockByIdentifier;
 use Magento\Cms\Model\Block;
 use Magento\Cms\Model\Template\FilterProvider;
 use Magento\Framework\App\Config\ScopeConfigInterface;
+use Magento\Framework\App\DeploymentConfig;
 use Magento\Framework\Event\ManagerInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\Filter\Template;
@@ -20,6 +21,7 @@ use Magento\Framework\View\Element\Context;
 use Magento\Framework\TestFramework\Unit\Helper\MockCreationTrait;
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
+use Magento\Variable\Model\Variable\CacheTagCollector;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -168,7 +170,8 @@ class BlockByIdentifierTest extends TestCase
             $this->storeManagerMock,
             $this->filterProviderMock,
             $contextMock,
-            ['identifier' => $identifier]
+            ['identifier' => $identifier],
+            new CacheTagCollector($this->createStub(DeploymentConfig::class))
         );
     }
 

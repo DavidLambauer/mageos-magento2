@@ -11,17 +11,21 @@ use Magento\Cms\Api\Data\BlockInterface;
 use Magento\Cms\Api\GetBlockByIdentifierInterface;
 use Magento\Cms\Model\Block as BlockModel;
 use Magento\Cms\Model\Template\FilterProvider;
+use Magento\Framework\App\ObjectManager;
 use Magento\Framework\DataObject\IdentityInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\View\Element\AbstractBlock;
 use Magento\Framework\View\Element\Context;
 use Magento\Store\Model\StoreManagerInterface;
+use Magento\Variable\Model\Variable\CacheTagCollector;
 
 /**
  * This class is replacement of \Magento\Cms\Block\Block, that accepts only `string` identifier of CMS Block
  */
 class BlockByIdentifier extends AbstractBlock implements IdentityInterface
 {
+    use VariableCacheTrait;
+
     public const CACHE_KEY_PREFIX = 'CMS_BLOCK';
 
     /**
@@ -50,14 +54,17 @@ class BlockByIdentifier extends AbstractBlock implements IdentityInterface
      * @param FilterProvider $filterProvider
      * @param Context $context
      * @param array $data
+     * @param CacheTagCollector|null $cacheTagCollector
      */
     public function __construct(
         GetBlockByIdentifierInterface $blockByIdentifier,
         StoreManagerInterface $storeManager,
         FilterProvider $filterProvider,
         Context $context,
-        array $data = []
+        array $data = [],
+        ?CacheTagCollector $cacheTagCollector = null
     ) {
+        $this->cacheTagCollector = $cacheTagCollector ?? ObjectManager::getInstance()->get(CacheTagCollector::class);
         parent::__construct($context, $data);
         $this->blockByIdentifier = $blockByIdentifier;
         $this->storeManager = $storeManager;
@@ -97,9 +104,10 @@ class BlockByIdentifier extends AbstractBlock implements IdentityInterface
      */
     private function filterOutput(string $content): string
     {
-        return $this->filterProvider->getBlockFilter()
-            ->setStoreId($this->getCurrentStoreId())
-            ->filter($content);
+        [$html, $this->variableTags] = $this->cacheTagCollector->collect(
+            fn () => $this->filterProvider->getBlockFilter()->setStoreId($this->getCurrentStoreId())->filter($content)
+        );
+        return $html;
     }
 
     /**
@@ -143,6 +151,14 @@ class BlockByIdentifier extends AbstractBlock implements IdentityInterface
     }
 
     /**
+     * @inheritdoc
+     */
+    public function getCacheKeyInfo()
+    {
+        return [...parent::getCacheKeyInfo(), $this->getIdentifier(), $this->getCurrentStoreId()];
+    }
+
+    /**
      * Returns array of Block Identifiers used to determine Cache Tags
      *
      * This implementation supports different CMS blocks caching having the same identifier,
@@ -170,6 +186,6 @@ class BlockByIdentifier extends AbstractBlock implements IdentityInterface
         } catch (NoSuchEntityException $e) {
         }
 
-        return $identities;
+        return array_merge($identities, $this->variableTags ?? []);
     }
 }
