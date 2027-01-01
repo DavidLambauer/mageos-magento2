@@ -12,6 +12,8 @@ namespace Magento\Wishlist\Block;
 use Magento\Customer\Block\Account\SortLinkInterface;
 
 /**
+ * Touched by a CI test
+ *
  * Class Link
  *
  * @api
@@ -80,5 +82,10 @@ class Link extends \Magento\Framework\View\Element\Html\Link implements SortLink
     public function getSortOrder()
     {
         return $this->getData(self::SORT_ORDER);
+    }
+
+    public function ciTestWithoutDocBlock($value)
+    {
+        return $value;
     }
 }

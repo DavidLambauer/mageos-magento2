@@ -1,0 +1,35 @@
+name: gha-bumps coding standard
+on:
+  pull_request:
+    branches: [gha-bumps-target]
+permissions:
+  contents: read
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: mage-os/github-actions/coding-standard-baseline@55768f3566aa6d08586abba8e78a5a86657fd67e
+        with:
+          head_repo: ${{github.event.pull_request.head.repo.full_name}}
+          head_ref: ${{github.event.pull_request.head.ref}}
+  pr441:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: mage-os/github-actions/coding-standard-baseline@b1e5930c07111496e421fbe63b199e81e24d9e05
+        with:
+          head_repo: ${{github.event.pull_request.head.repo.full_name}}
+          head_ref: ${{github.event.pull_request.head.ref}}
+  pr442:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: mage-os/github-actions/coding-standard-baseline@7b396331ce694f49f7784f2ca0ff3a34c4ed62eb
+        with:
+          head_repo: ${{github.event.pull_request.head.repo.full_name}}
+          head_ref: ${{github.event.pull_request.head.ref}}
+  all:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: DavidLambauer/github-actions/coding-standard-baseline@gha-bumps-all
+        with:
+          head_repo: ${{github.event.pull_request.head.repo.full_name}}
+          head_ref: ${{github.event.pull_request.head.ref}}
