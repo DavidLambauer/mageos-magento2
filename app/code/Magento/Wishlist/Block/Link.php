@@ -12,6 +12,8 @@ namespace Magento\Wishlist\Block;
 use Magento\Customer\Block\Account\SortLinkInterface;
 
 /**
+ * Touched by a CI test
+ *
  * Class Link
  *
  * @api

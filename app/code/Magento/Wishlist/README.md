@@ -99,3 +99,4 @@ You can extend a customer form and widgets using the configuration files located
     - `widget_recently_viewed`
 
 For information about a UI component, see [Overview of UI components](https://developer.adobe.com/commerce/frontend-core/ui-components/).
+
